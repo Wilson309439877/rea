@@ -307,6 +307,70 @@ describe("incremental module import boundaries", () => {
   });
 });
 
+const writeLayeredTree = async (files: Record<string, string>) => {
+  const root = await createTestTempDirectory("rea-module-tree-");
+  for (const [path, source] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), source);
+  }
+  await mkdir(join(root, "scripts", "lib"), { recursive: true });
+  await writeFile(
+    join(root, "scripts/lib/module-layers.baseline.json"),
+    `${JSON.stringify({ upward: {}, cycles: [], crossProvider: {}, entry: {} })}\n`,
+  );
+  return root;
+};
+
+const runVerifierAt = (root: string) => {
+  const result = spawnSync(process.execPath, [verifier], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  if (result.error !== undefined) throw result.error;
+  return result;
+};
+
+describe("unit import cycles", () => {
+  const cycleTree = (closingEdge: boolean) =>
+    writeLayeredTree({
+      "src/process/Run.ts": 'import { platform } from "../platform/Host.js";\n',
+      "src/platform/Host.ts":
+        'import { codec } from "../filesystem/Codec.js";\n',
+      "src/filesystem/Codec.ts": closingEdge
+        ? 'import { run } from "../process/Run.js";\n'
+        : "export const codec = 1;\n",
+    });
+
+  it("fails on an import cycle that spans three units", async () => {
+    const result = runVerifierAt(await cycleTree(true));
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(
+      "import cycle not in baseline: filesystem, platform, process",
+    );
+  });
+
+  it("accepts the same units without the closing edge", async () => {
+    const result = runVerifierAt(await cycleTree(false));
+    expect(result.status, result.stderr).toBe(0);
+  });
+});
+
+describe("undeclared source units", () => {
+  const unitTree = (unit: string) =>
+    writeLayeredTree({ [`src/${unit}/Empty.ts`]: "export const value = 1;\n" });
+
+  it("fails closed for a new top-level unit with no imports", async () => {
+    const result = runVerifierAt(await unitTree("newprovider"));
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("undeclared unit src/newprovider");
+  });
+
+  it("accepts a declared unit with no imports", async () => {
+    const result = runVerifierAt(await unitTree("gpu"));
+    expect(result.status, result.stderr).toBe(0);
+  });
+});
+
 describe("package-map module ownership", () => {
   it.each([
     ["#worker", "#worker", "./dist/composition/worker.js"],
@@ -376,6 +440,40 @@ describe("package-map module ownership", () => {
       expect(checked.stderr).toContain("relative source import");
     },
   );
+
+  it.each([
+    [
+      "src/domain/probe.ts",
+      "#javascript-analysis-worker",
+      "src/composition/javascriptAnalysisWorkerProcess.ts",
+    ],
+    [
+      "src/contracts/probe.ts",
+      "#dist/ghidra/GhidraProvider.js",
+      "src/ghidra/GhidraProvider.ts",
+    ],
+  ])(
+    "resolves %s importing the repository alias %s to %s",
+    (file, specifier, target) => {
+      expect(
+        inspectModuleBoundaries(
+          file,
+          `import type { Value } from ${JSON.stringify(specifier)};`,
+          process.cwd(),
+        ),
+      ).toMatchObject([{ boundary: "pure-layer", target }]);
+    },
+  );
+
+  it("keeps the repository alias valid in composition", () => {
+    expect(
+      inspectModuleBoundaries(
+        "src/composition/probe.ts",
+        'import "#javascript-analysis-worker";',
+        process.cwd(),
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe("module import syntax and source discovery", () => {

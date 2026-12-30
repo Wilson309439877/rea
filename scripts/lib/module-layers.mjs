@@ -126,12 +126,56 @@ export const sourceUnit = (path) => {
 
 const rank = (unit) => LAYER_ORDER.indexOf(UNIT_LAYERS[unit]);
 
-const mutualPairs = (edges) =>
-  [...edges.keys()]
-    .map((key) => key.split(" -> "))
-    .filter(([from, to]) => from < to && edges.has(`${to} -> ${from}`))
-    .map(([from, to]) => `${from} <-> ${to}`)
-    .sort();
+const unitCycleLabels = (edges) => {
+  const adjacency = new Map();
+  for (const key of edges.keys()) {
+    const [from, to] = key.split(" -> ");
+    adjacency.set(from, [...(adjacency.get(from) ?? []), to]);
+    if (!adjacency.has(to)) adjacency.set(to, []);
+  }
+  for (const targets of adjacency.values()) targets.sort();
+  const indices = new Map();
+  const low = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const labels = [];
+  let next = 0;
+  const visit = (unit) => {
+    indices.set(unit, next);
+    low.set(unit, next);
+    next += 1;
+    stack.push(unit);
+    onStack.add(unit);
+    for (const target of adjacency.get(unit) ?? []) {
+      if (!indices.has(target)) {
+        visit(target);
+        low.set(unit, Math.min(low.get(unit) ?? next, low.get(target) ?? next));
+      } else if (onStack.has(target))
+        low.set(
+          unit,
+          Math.min(low.get(unit) ?? next, indices.get(target) ?? next),
+        );
+    }
+    if (low.get(unit) !== indices.get(unit)) return;
+    const members = [];
+    let member = unit;
+    do {
+      member = stack.pop() ?? unit;
+      onStack.delete(member);
+      members.push(member);
+    } while (member !== unit);
+    if (members.length < 2) return;
+    members.sort();
+    labels.push(
+      members.length === 2
+        ? `${members[0]} <-> ${members[1]}`
+        : members.join(", "),
+    );
+  };
+  for (const unit of [...adjacency.keys()].sort())
+    if (!indices.has(unit)) visit(unit);
+  return labels.sort();
+};
 
 export const layerGraphFacts = (imports, files = []) => {
   const edges = new Map();
@@ -172,7 +216,7 @@ export const layerGraphFacts = (imports, files = []) => {
   return {
     undeclared: [...undeclared].sort(),
     upward,
-    cycles: mutualPairs(edges),
+    cycles: unitCycleLabels(edges),
     crossProvider: sortedCounts(cross),
     entry: sortedCounts(entry),
   };
@@ -541,11 +585,11 @@ export const compareLayerBaseline = (facts, baseline) => {
   const recordedCycles = new Set(baseline.cycles);
   for (const group of facts.cycles)
     if (!recordedCycles.has(group))
-      failures.push(`mutual import not in baseline: ${group}`);
+      failures.push(`import cycle not in baseline: ${group}`);
   const observedCycles = new Set(facts.cycles);
   for (const group of baseline.cycles)
     if (!observedCycles.has(group))
-      lowerable.push(`recorded mutual import no longer present: ${group}`);
+      lowerable.push(`recorded import cycle no longer present: ${group}`);
   return { failures, lowerable };
 };
 

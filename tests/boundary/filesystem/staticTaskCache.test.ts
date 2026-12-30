@@ -947,7 +947,7 @@ it("reuses module checks across unrelated tests but rechecks source imports and 
   const stale = check();
   expect(stale.status).toBeGreaterThan(0);
   expect(stale.stdout + stale.stderr).toContain(
-    "recorded mutual import no longer present",
+    "recorded import cycle no longer present",
   );
 });
 

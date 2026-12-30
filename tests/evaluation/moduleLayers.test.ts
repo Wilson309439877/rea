@@ -36,7 +36,7 @@ describe("top-level module layers", () => {
     expect(sourceUnit("tests/fixtures/x.ts")).toBeUndefined();
   });
 
-  it("counts upward imports per unit pair and reports mutual imports", () => {
+  it("counts upward imports per unit pair and reports import cycles", () => {
     const facts = layerGraphFacts([
       edge("src/native/A.ts", "src/application/B.js"),
       edge("src/native/C.ts", "src/application/D.js"),
@@ -52,6 +52,18 @@ describe("top-level module layers", () => {
       crossProvider: {},
       entry: { "application -> native": 1 },
     });
+  });
+
+  it("reports a cycle across three units and accepts the acyclic path", () => {
+    const cycle = [
+      edge("src/process/A.ts", "src/platform/B.js"),
+      edge("src/platform/B.ts", "src/filesystem/C.js"),
+      edge("src/filesystem/C.ts", "src/process/A.js"),
+    ];
+    expect(layerGraphFacts(cycle).cycles).toEqual([
+      "filesystem, platform, process",
+    ]);
+    expect(layerGraphFacts(cycle.slice(0, 2)).cycles).toEqual([]);
   });
 
   it("refuses an undeclared unit instead of leaving it unconstrained", () => {
@@ -89,12 +101,12 @@ describe("top-level module layers", () => {
       "upward import native -> application: 3 imports, baseline 2",
       "upward import rizin -> application: 1 imports, baseline 0",
       "cross-provider import gpu -> native: 2 imports, baseline 0",
-      "mutual import not in baseline: application <-> rizin",
+      "import cycle not in baseline: application <-> rizin",
     ]);
     expect(grown.lowerable).toEqual([
       "upward import gdb -> application: 0, baseline 1",
       "import past the entry file composition -> ghidra: 0, baseline 1",
-      "recorded mutual import no longer present: application <-> gdb",
+      "recorded import cycle no longer present: application <-> gdb",
     ]);
   });
 
